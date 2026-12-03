@@ -364,6 +364,7 @@ t_fans *retrieve_fans()
             trim_trailing_whitespace(fan->label);
 
             fan->old_speed = 0;
+            fan->target_mismatch_logged = false;
 
             if (fans_head == NULL) {
                 fans_head = fan;
@@ -415,19 +416,22 @@ t_fans *retrieve_fans()
     return fans_head;
 }
 
+static void set_fan_mode(t_fans *fan, int mode)
+{
+    FILE *file = fopen(fan->fan_manual_path, "rw+");
+
+    if (file != NULL) {
+        fprintf(file, "%d", mode);
+        fclose(file);
+    }
+}
+
 static void set_fans_mode(t_fans *fans, int mode)
 {
     t_fans *tmp = fans;
-    FILE *file;
 
     while (tmp != NULL) {
-        file = fopen(tmp->fan_manual_path, "rw+");
-
-        if (file != NULL) {
-            fprintf(file, "%d", mode);
-            fclose(file);
-        }
-
+        set_fan_mode(tmp, mode);
         tmp = tmp->next;
     }
 }
@@ -504,18 +508,43 @@ t_sensors *refresh_sensors(t_sensors *sensors)
     return sensors;
 }
 
+/* How far the fan target the SMC holds may drift from the speed mbpfan last
+ * wrote before mbpfan writes it again. The SMC stores targets in fixed point,
+ * so a read can differ from the write by a few rpm. */
+#define FAN_TARGET_TOLERANCE 50
+
 /* Controls the speed of a fan */
 void set_fan_speed(t_fans *fan, int speed)
 {
-    if (fan != NULL && fan->file != NULL && fan->old_speed != speed) {
-        char buf[16];
-        int len = snprintf(buf, sizeof(buf), "%d", speed);
-        int res = pwrite(fileno(fan->file), buf, len, /*offset=*/0);
-        if (res == -1) {
-            perror("Could not set fan speed");
-        }
-        fan->old_speed = speed;
+    if (fan == NULL || fan->file == NULL) {
+        return;
     }
+
+    if (fan->old_speed == speed) {
+        /* The SMC can replace the target without a change of mode, and the
+         * write below is skipped while the speed is unchanged, so read the
+         * target back. */
+        int target = read_value(fan->fan_output_path);
+
+        if (target < 0 || abs(target - speed) <= FAN_TARGET_TOLERANCE) {
+            fan->target_mismatch_logged = false;
+            return;
+        }
+
+        if (!fan->target_mismatch_logged) {
+            mbp_log(LOG_WARNING, "Fan %d target is %d rpm, expected %d. Setting it again.", fan->fan_id, target, speed);
+            fan->target_mismatch_logged = true;
+        }
+        set_fan_mode(fan, 1);
+    }
+
+    char buf[16];
+    int len = snprintf(buf, sizeof(buf), "%d", speed);
+    int res = pwrite(fileno(fan->file), buf, len, /*offset=*/0);
+    if (res == -1) {
+        perror("Could not set fan speed");
+    }
+    fan->old_speed = speed;
 }
 
 void set_fan_minimum_speed(t_fans *fans)
