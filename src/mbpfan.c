@@ -443,13 +443,34 @@ t_sensors *refresh_sensors(t_sensors *sensors)
     t_sensors *tmp = sensors;
 
     while (tmp != NULL) {
+        char buf[16];
+        ssize_t len = -1;
+
         if (tmp->file != NULL) {
-            char buf[16];
-            ssize_t len = pread(fileno(tmp->file), buf, sizeof(buf) - 1, /*offset=*/0);
-            if (len >= 0) {
-                buf[len] = '\0';
-                tmp->temperature = strtod(buf, NULL);
+            len = pread(fileno(tmp->file), buf, sizeof(buf) - 1, /*offset=*/0);
+        }
+
+        if (len < 0) {
+            /* coretemp removes a core's files while the CPU is offline, as
+             * all but the boot CPU are during suspend, and creates new ones
+             * when it comes back. Reads from the old file then fail, and the
+             * last temperature read before suspend, possibly under load,
+             * would drive the fans until mbpfan restarts. Open the path
+             * again; until that works, leave the core out of the maximum. */
+            if (tmp->file != NULL) {
+                fclose(tmp->file);
             }
+            tmp->file = fopen(tmp->path, "r");
+            if (tmp->file != NULL) {
+                len = pread(fileno(tmp->file), buf, sizeof(buf) - 1, /*offset=*/0);
+            }
+        }
+
+        if (len >= 0) {
+            buf[len] = '\0';
+            tmp->temperature = strtod(buf, NULL);
+        } else {
+            tmp->temperature = 0;
         }
 
         tmp = tmp->next;
