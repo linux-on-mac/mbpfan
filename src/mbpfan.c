@@ -390,19 +390,22 @@ t_fans *retrieve_fans()
     return fans_head;
 }
 
+static void set_fan_mode(t_fans *fan, int mode)
+{
+    FILE *file = fopen(fan->fan_manual_path, "rw+");
+
+    if (file != NULL) {
+        fprintf(file, "%d", mode);
+        fclose(file);
+    }
+}
+
 static void set_fans_mode(t_fans *fans, int mode)
 {
     t_fans *tmp = fans;
-    FILE *file;
 
     while (tmp != NULL) {
-        file = fopen(tmp->fan_manual_path, "rw+");
-
-        if (file != NULL) {
-            fprintf(file, "%d", mode);
-            fclose(file);
-        }
-
+        set_fan_mode(tmp, mode);
         tmp = tmp->next;
     }
 }
@@ -480,17 +483,42 @@ t_sensors *refresh_sensors(t_sensors *sensors)
 }
 
 /* Controls the speed of a fan */
+/* How far the fan target the SMC holds may drift from the speed mbpfan last
+ * wrote before mbpfan writes it again. The SMC stores targets in fixed point,
+ * so a read can differ from the write by a few rpm. */
+#define FAN_TARGET_TOLERANCE 50
+
 void set_fan_speed(t_fans *fan, int speed)
 {
-    if (fan != NULL && fan->file != NULL && fan->old_speed != speed) {
-        char buf[16];
-        int len = snprintf(buf, sizeof(buf), "%d", speed);
-        int res = pwrite(fileno(fan->file), buf, len, /*offset=*/0);
-        if (res == -1) {
-            perror("Could not set fan speed");
-        }
-        fan->old_speed = speed;
+    if (fan == NULL || fan->file == NULL) {
+        return;
     }
+
+    if (fan->old_speed == speed) {
+        /* The write is skipped while the computed speed is unchanged, so a
+         * target the SMC replaced stayed wrong until the temperature moved.
+         * Seen right after boot on a MacBookPro11,2: mbpfan wrote 2160/2000
+         * and the targets read 5946/5505 minutes later, still in manual
+         * mode, with no suspend in between. Write it again, with manual
+         * mode, when the SMC no longer holds it. */
+        int target = read_value(fan->fan_output_path);
+
+        if (target < 0 || abs(target - speed) <= FAN_TARGET_TOLERANCE) {
+            return;
+        }
+
+        mbp_log(LOG_WARNING, "Fan %d target is %d rpm, expected %d. Setting it again.", fan->fan_id, target, speed);
+        set_fan_mode(fan, 1);
+    }
+
+    char buf[16];
+    int len = snprintf(buf, sizeof(buf), "%d", speed);
+    int res = pwrite(fileno(fan->file), buf, len, /*offset=*/0);
+    if (res == -1) {
+        perror("Could not set fan speed");
+        return;
+    }
+    fan->old_speed = speed;
 }
 
 void set_fan_minimum_speed(t_fans *fans)
