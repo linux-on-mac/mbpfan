@@ -1,6 +1,7 @@
 #ifndef _GLOBAL_H_
 #define _GLOBAL_H_
 
+#include <stdbool.h>
 #include <stdio.h>
 
 #define PROGRAM_NAME "mbpfan"
@@ -27,6 +28,7 @@ struct s_fans {
     int step_down;
     int fan_id;
     int old_speed;
+    bool target_mismatch_logged; // warned about the current target mismatch
     int fan_max_speed;
     int fan_min_speed;
     struct s_fans *next;
