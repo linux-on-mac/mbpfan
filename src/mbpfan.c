@@ -41,6 +41,7 @@
 #include <syslog.h>
 #include <stdbool.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/syslog.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -300,6 +301,7 @@ t_fans *retrieve_fans()
 
     int counter = 0;
     int fans_found = 0;
+    int fans_present = 0;
 
     for (counter = 0; counter < NUM_FANS; counter++) {
 
@@ -313,7 +315,22 @@ t_fans *retrieve_fans()
         path_fan_min = smprintf("%s%d%s", path_begin, counter, path_min_speed);
         path_fan_max = smprintf("%s%d%s", path_begin, counter, path_max_speed);
 
-        FILE *file = fopen(path_output, "w");
+        /* Open without O_CREAT, unlike fopen(path, "w"): a missing sysfs
+         * file then fails with ENOENT instead of EACCES. */
+        FILE *file = NULL;
+        int fd = open(path_output, O_WRONLY);
+        if (fd >= 0 || errno != ENOENT) {
+            fans_present++;
+            if (fd >= 0) {
+                file = fdopen(fd, "w");
+            }
+            if (file == NULL) {
+                mbp_log(LOG_ERR, "Cannot open %s: %s. Ignoring fan %d.", path_output, strerror(errno), counter);
+                if (fd >= 0) {
+                    close(fd);
+                }
+            }
+        }
 
         if (file != NULL && applesmc_hwmon_layout && access(path_manual, W_OK) != 0) {
             /* Without pwmN_enable the SMC stays in control and would ignore
@@ -383,7 +400,15 @@ t_fans *retrieve_fans()
     }
 
     if (fans_found == 0) {
-        mbp_log(LOG_CRIT, "mbpfan could not detect any fan. Please contact the developer.");
+        if (fans_present == 0) {
+            mbp_log(LOG_CRIT, "mbpfan could not detect any fan: no %sN%s file exists. "
+                    "This Mac may have no fan, like the 12-inch MacBook, "
+                    "or this version of mbpfan may not support the applesmc layout of this kernel.",
+                    path_begin, path_output_end);
+        } else {
+            mbp_log(LOG_CRIT, "mbpfan found %d fan(s) but could not control any. "
+                    "See the errors above; mbpfan needs to run as root.", fans_present);
+        }
         exit(EXIT_FAILURE);
     }
 
