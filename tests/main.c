@@ -3,5 +3,5 @@
 int main(int argc, char *argv[])
 {
     (void)argc;
-    tests(argv[0]);
+    return tests(argv[0]);
 }
